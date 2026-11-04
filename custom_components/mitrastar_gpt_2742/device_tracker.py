@@ -48,7 +48,7 @@ async def async_setup_entry(
             coordinator.async_save_known_macs(known)
         )
 
-    coordinator.async_add_listener(_update_entities)
+    entry.async_on_unload(coordinator.async_add_listener(_update_entities))
 
 
 class MitraStarDeviceEntity(ScannerEntity):
@@ -62,8 +62,11 @@ class MitraStarDeviceEntity(ScannerEntity):
         self._hostname = hostname
         self._attr_unique_id = f"{DOMAIN}_{mac}"
         self._attr_name = hostname or mac
-        self._coordinator_listener = (
-            coordinator.async_add_listener(
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        self.async_on_remove(
+            self.coordinator.async_add_listener(
                 self._handle_coordinator_update
             )
         )
@@ -100,7 +103,3 @@ class MitraStarDeviceEntity(ScannerEntity):
     @property
     def available(self) -> bool:
         return self.coordinator.last_update_success
-
-    async def async_will_remove_from_hass(self) -> None:
-        if hasattr(self, "_coordinator_listener"):
-            self._coordinator_listener()
