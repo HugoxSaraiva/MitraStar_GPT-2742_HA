@@ -4,12 +4,15 @@ PLATFORMS = ["device_tracker"]
 CONF_HOST = "host"
 CONF_USERNAME = "username"
 CONF_PASSWORD = "password"
+CONF_SCAN_INTERVAL = "scan_interval"
+CONF_CONSIDER_HOME = "consider_home"
 
 DEFAULT_USERNAME = "admin"
 DEFAULT_POLL_INTERVAL = 120
+DEFAULT_CONSIDER_HOME = 300
+DEFAULT_REQUEST_TIMEOUT = 20
 
-LOGIN_PATH = "/cgi-bin/login.cgi"
-WIFI_5G_PATH = "/wlextstationlist.cmd?action=view&wlSsidIdx=2"
-WIFI_2G_PATH = "/wlextstationlist.cmd?action=view&wlSsidIdx=1"
-ARP_PATH = "/arpview.cmd"
-DHCP_PATH = "/dhcpinfo.html"
+MIN_POLL_INTERVAL = 30
+MAX_POLL_INTERVAL = 3600
+MIN_CONSIDER_HOME = 0
+MAX_CONSIDER_HOME = 3600

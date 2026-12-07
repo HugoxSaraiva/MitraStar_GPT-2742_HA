@@ -1,12 +1,14 @@
+from __future__ import annotations
+
 import logging
-from typing import Any
 
 from homeassistant.components.device_tracker import ScannerEntity, SourceType
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import DOMAIN
+from .coordinator import MitraStarCoordinator
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -16,90 +18,70 @@ async def async_setup_entry(
     entry: ConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
-    coordinator = hass.data[DOMAIN][entry.entry_id]
-    known_macs = coordinator.known_macs.copy()
-    hostnames = coordinator.data.get("hostnames", {})
-    current_macs = coordinator.data.get("macs", [])
+    coordinator: MitraStarCoordinator = entry.runtime_data
+    tracked_macs: set[str] = set(coordinator.known_macs) | set(
+        coordinator.data.get("macs", []) if coordinator.data else []
+    )
 
-    all_macs = known_macs | set(current_macs)
     entities = [
-        MitraStarDeviceEntity(coordinator, mac, hostnames.get(mac))
-        for mac in all_macs
+        MitraStarDeviceEntity(coordinator, mac) for mac in sorted(tracked_macs)
     ]
     async_add_entities(entities)
 
-    await coordinator.async_save_known_macs(all_macs)
-
     @callback
-    def _update_entities() -> None:
-        macs = coordinator.data.get("macs", [])
-        hostnames_new = coordinator.data.get("hostnames", {})
-        known = coordinator.known_macs
-        new_macs = [m for m in macs if m not in known]
+    def _async_add_new_entities() -> None:
+        if not coordinator.data:
+            return
+        current_macs = coordinator.data.get("macs", [])
+        new_macs = [mac for mac in current_macs if mac not in tracked_macs]
         if not new_macs:
             return
-        known.update(new_macs)
-        new_entities = [
-            MitraStarDeviceEntity(coordinator, mac, hostnames_new.get(mac))
-            for mac in new_macs
-        ]
-        async_add_entities(new_entities)
-        coordinator.hass.async_create_task(
-            coordinator.async_save_known_macs(known)
+        tracked_macs.update(new_macs)
+        async_add_entities(
+            [MitraStarDeviceEntity(coordinator, mac) for mac in new_macs]
         )
 
-    entry.async_on_unload(coordinator.async_add_listener(_update_entities))
+    entry.async_on_unload(
+        coordinator.async_add_listener(_async_add_new_entities)
+    )
 
 
-class MitraStarDeviceEntity(ScannerEntity):
+class MitraStarDeviceEntity(
+    CoordinatorEntity[MitraStarCoordinator], ScannerEntity
+):
+    """Device tracker entity for a device connected to MitraStar GPT-2742."""
+
     _attr_has_entity_name = False
+    _attr_source_type = SourceType.ROUTER
 
-    def __init__(
-        self, coordinator, mac: str, hostname: str | None
-    ) -> None:
-        self.coordinator = coordinator
-        self._mac = mac
-        self._hostname = hostname
-        self._attr_unique_id = f"{DOMAIN}_{mac}"
-        self._attr_name = hostname or mac
+    def __init__(self, coordinator: MitraStarCoordinator, mac: str) -> None:
+        super().__init__(coordinator)
+        self._mac = mac.lower()
 
-    async def async_added_to_hass(self) -> None:
-        await super().async_added_to_hass()
-        self.async_on_remove(
-            self.coordinator.async_add_listener(
-                self._handle_coordinator_update
-            )
-        )
-
-    @callback
-    def _handle_coordinator_update(self) -> None:
-        self.async_write_ha_state()
+    @property
+    def name(self) -> str:
+        return self.hostname or self._mac
 
     @property
     def mac_address(self) -> str:
         return self._mac
 
     @property
+    def hostname(self) -> str | None:
+        if self.coordinator.data:
+            name = self.coordinator.data.get("hostnames", {}).get(self._mac)
+            if name:
+                return name
+        return self.coordinator.known_devices.get(self._mac)
+
+    @property
+    def ip_address(self) -> str | None:
+        if not self.coordinator.data:
+            return None
+        return self.coordinator.data.get("ips", {}).get(self._mac)
+
+    @property
     def is_connected(self) -> bool:
+        if not self.coordinator.data:
+            return False
         return self._mac in self.coordinator.data.get("macs", [])
-
-    @property
-    def source_type(self) -> SourceType | str:
-        return SourceType.ROUTER
-
-    @property
-    def extra_state_attributes(self) -> dict[str, Any]:
-        hostnames = self.coordinator.data.get("hostnames", {})
-        hostname = hostnames.get(self._mac)
-        attrs = {}
-        if hostname:
-            attrs["hostname"] = hostname
-        return attrs
-
-    @property
-    def should_poll(self) -> bool:
-        return False
-
-    @property
-    def available(self) -> bool:
-        return self.coordinator.last_update_success

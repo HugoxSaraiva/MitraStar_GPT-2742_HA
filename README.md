@@ -10,14 +10,13 @@ Device tracker for the MitraStar GPT-2742 router (VIVO branded) using the modern
 ```mermaid
 flowchart TD
     subgraph HA ["Home Assistant"]
-        CF[Config Flow] -->|validates login| RC
-        DC[Data Coordinator] -->|calls every N seconds| RC
+        CF[Config & Options Flow] -->|validates login| RC
+        DC[MitraStarCoordinator] -->|polls every scan_interval| RC
         DT[Device Tracker] -->|reads| DC
     end
 
     subgraph RC ["RouterClient"]
         L[async_login]
-        SV[async_is_session_valid]
         GD[async_get_connected_devices]
     end
 
@@ -28,23 +27,22 @@ flowchart TD
         ST["/cgi-bin/device-management-statistics.cgi<br/>WiFi station lists"]
     end
 
-    DC -->|session valid?| SV
-    SV -->|no| L
-    SV -->|yes| GD
-    L --> LG --> LP
-    GD --> DHC
-    GD --> ST
+    DC --> GD
+    GD -->|1. fetch stats| ST
+    ST -->|302 session expired| L
+    L --> LG --> LP --> ST
+    GD -->|2. fetch DHCP| DHC
     RC -->|Set-Cookie: COOKIE_SESSION_KEY| L
     RC -->|CookieJar unsafe=true| GD
 ```
 
 ## Features
 
-- Two-step password authentication (SHA-1 challenge + MD5 hash with sid)
-- Tracks connected devices from DHCP client list and WiFi station lists
-- Resolves device hostnames from DHCP leases
-- Modern config-flow setup (no YAML required)
-- Encrypted credential storage via Home Assistant config entry
+- Two-step session authentication (SID challenge + MD5 hash)
+- Tracks connected devices from DHCP client list and WiFi station lists (2.4 GHz & 5 GHz)
+- Exposes device hostnames and IP addresses, persisting known hostnames across restarts
+- Configurable `scan_interval` (default: 120s) and `consider_home` grace period (default: 300s) via the Home Assistant UI
+- Modern config flow with reconfigure, re-authentication, and encrypted credential storage
 
 ## Installation
 
@@ -74,32 +72,33 @@ flowchart TD
 
 ## Data Flow
 
-The `RouterClient` manages its own `aiohttp.ClientSession` with `TCPConnector(ssl=False)` and `CookieJar(unsafe=True)` (the router runs plain HTTP on port 80). Each poll cycle:
+The `RouterClient` manages its own `aiohttp.ClientSession` with `TCPConnector(ssl=False)`, `CookieJar(unsafe=True)`, and an explicit 20s request timeout (the router runs plain HTTP on port 80). Each poll cycle:
 
-1. `async_is_session_valid()` — checks whether the session cookie is still accepted. If invalid, calls `async_login()` to re-authenticate
-2. `async_get_connected_devices()` — fetches two pages:
-   - `/cgi-bin/sophia_dhcp_SelectIndex.cgi` — HTML `<select>` listing all DHCP clients with hostname, MAC, and IP
-   - `/cgi-bin/device-management-statistics.cgi` — HTML tables of WiFi-connected devices on 2.4 GHz and 5 GHz bands
-4. MACs are deduplicated and returned alongside their hostname mappings
+1. `async_get_connected_devices(auto_login=True)` fetches `/cgi-bin/device-management-statistics.cgi` directly — if the router redirects (HTTP 302), it calls `async_login()` and retries, avoiding a redundant pre-flight check when the session is still active
+2. Fetches `/cgi-bin/sophia_dhcp_SelectIndex.cgi` for DHCP hostnames, MACs, and IP addresses (re-authenticating once if the session expired mid-poll)
+3. Deduplicates MACs, applies the configured `consider_home` grace period, and persists discovered `{mac: hostname}` pairs so offline devices retain their names across restarts
 
 ## Component Architecture
 
 ```
 custom_components/mitrastar_gpt_2742/
-├── __init__.py          # MitraStarCoordinator + async_setup_entry / async_unload_entry
+├── __init__.py          # Entry setup, unload, reload, and shutdown cleanup
+├── coordinator.py       # MitraStarCoordinator (DataUpdateCoordinator + consider_home + storage)
 ├── manifest.json        # Component metadata (domain, version, requirements)
-├── config_flow.py       # UI-based setup with encrypted password storage
-├── const.py             # Domain constant and default values
-├── device_tracker.py    # ScannerEntity per connected device (dynamic add/remove)
+├── config_flow.py       # Config, reconfigure, reauth, and options flows
+├── const.py             # Domain constants and default values
+├── device_tracker.py    # CoordinatorEntity + ScannerEntity per tracked device
 ├── router.py            # RouterClient — all HTTP logic (no Home Assistant dependency)
-└── strings.json         # UI localization strings
+├── strings.json         # UI localization strings
+└── translations/
+    └── en.json          # English UI translations
 ```
 
 ```mermaid
 flowchart LR
     subgraph FILES ["File Map"]
-        RI[__init__.py] -->|creates| CO[MitraStarCoordinator]
-        CO -->|wraps| RC[RouterClient]
+        RI[__init__.py] -->|creates| CO[coordinator.py]
+        CO -->|wraps| RC[router.py]
         RC -->|login + fetch| ROUTER
         CO -->|provides data| DT[device_tracker.py]
         DT -->|creates| SE[ScannerEntity per MAC]
@@ -109,15 +108,17 @@ flowchart LR
 
 ## Testing
 
-Integration tests hit the real router and require credentials:
+Unit tests run offline with mocked HTTP responses; integration tests hit a real router and require credentials:
 
 ```bash
-# Set up
+# Run offline unit tests
+python -m pytest tests/test_router_unit.py -v
+
+# Set up for live integration tests
 cp .env.example .env   # edit with your router credentials
 source venv/bin/activate
-pip install -r requirements.txt
 
-# Run all integration tests
+# Run all tests (unit + live router integration)
 python -m pytest tests/ -v
 ```
 

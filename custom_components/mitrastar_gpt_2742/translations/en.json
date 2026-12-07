@@ -1,0 +1,58 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "MitraStar GPT-2742 Router",
+        "description": "Enter the credentials for your MitraStar GPT-2742 router.",
+        "data": {
+          "host": "Router IP address",
+          "username": "Username",
+          "password": "Password"
+        }
+      },
+      "reconfigure": {
+        "title": "Reconfigure MitraStar GPT-2742 Router",
+        "description": "Update the connection details for your MitraStar GPT-2742 router.",
+        "data": {
+          "host": "Router IP address",
+          "username": "Username",
+          "password": "Password"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Re-authenticate MitraStar GPT-2742 Router",
+        "description": "Authentication failed for {host}. Please enter your updated router credentials.",
+        "data": {
+          "username": "Username",
+          "password": "Password"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Failed to connect to the router. Check the IP address.",
+      "invalid_auth": "Invalid username or password.",
+      "unknown": "Unexpected error."
+    },
+    "abort": {
+      "already_configured": "This router is already configured.",
+      "reauth_successful": "Re-authentication was successful.",
+      "reconfigure_successful": "Re-configuration was successful."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "MitraStar GPT-2742 Options",
+        "description": "Configure polling and presence detection behavior.",
+        "data": {
+          "scan_interval": "Scan interval (seconds)",
+          "consider_home": "Consider home grace period (seconds)"
+        },
+        "data_description": {
+          "scan_interval": "How often to poll the router for connected devices (30–3600 seconds).",
+          "consider_home": "Seconds to keep a device marked as home after it is last seen (0–3600 seconds)."
+        }
+      }
+    }
+  }
+}
