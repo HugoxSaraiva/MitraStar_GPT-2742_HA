@@ -11,15 +11,19 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.data_entry_flow import FlowResult
 
 from .const import (
+    CONF_ADMIN_COOLDOWN,
     CONF_CONSIDER_HOME,
     CONF_SCAN_INTERVAL,
+    DEFAULT_ADMIN_COOLDOWN,
     DEFAULT_CONSIDER_HOME,
     DEFAULT_POLL_INTERVAL,
     DEFAULT_REQUEST_TIMEOUT,
     DEFAULT_USERNAME,
     DOMAIN,
+    MAX_ADMIN_COOLDOWN,
     MAX_CONSIDER_HOME,
     MAX_POLL_INTERVAL,
+    MIN_ADMIN_COOLDOWN,
     MIN_CONSIDER_HOME,
     MIN_POLL_INTERVAL,
 )
@@ -211,6 +215,15 @@ class MitraStarOptionsFlow(config_entries.OptionsFlow):
                 ): vol.All(
                     vol.Coerce(int),
                     vol.Range(min=MIN_CONSIDER_HOME, max=MAX_CONSIDER_HOME),
+                ),
+                vol.Required(
+                    CONF_ADMIN_COOLDOWN,
+                    default=options.get(
+                        CONF_ADMIN_COOLDOWN, DEFAULT_ADMIN_COOLDOWN
+                    ),
+                ): vol.All(
+                    vol.Coerce(int),
+                    vol.Range(min=MIN_ADMIN_COOLDOWN, max=MAX_ADMIN_COOLDOWN),
                 ),
             }
         )

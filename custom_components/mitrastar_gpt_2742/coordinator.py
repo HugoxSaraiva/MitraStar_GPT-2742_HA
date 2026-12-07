@@ -15,14 +15,21 @@ from homeassistant.helpers.update_coordinator import (
 )
 
 from .const import (
+    CONF_ADMIN_COOLDOWN,
     CONF_CONSIDER_HOME,
     CONF_SCAN_INTERVAL,
+    DEFAULT_ADMIN_COOLDOWN,
     DEFAULT_CONSIDER_HOME,
     DEFAULT_POLL_INTERVAL,
     DEFAULT_REQUEST_TIMEOUT,
     DOMAIN,
 )
-from .router import RouterAuthError, RouterClient, RouterConnectionError
+from .router import (
+    RouterAuthError,
+    RouterClient,
+    RouterConnectionError,
+    RouterSessionExpired,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -57,9 +64,13 @@ class MitraStarCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         consider_home_secs = int(
             entry.options.get(CONF_CONSIDER_HOME, DEFAULT_CONSIDER_HOME)
         )
+        admin_cooldown_secs = int(
+            entry.options.get(CONF_ADMIN_COOLDOWN, DEFAULT_ADMIN_COOLDOWN)
+        )
 
         self.entry = entry
         self.consider_home = timedelta(seconds=consider_home_secs)
+        self.admin_cooldown = timedelta(seconds=admin_cooldown_secs)
         self.client = RouterClient(
             host=entry.data[CONF_HOST],
             username=entry.data[CONF_USERNAME],
@@ -71,6 +82,8 @@ class MitraStarCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         )
         self._known_devices: dict[str, str | None] = {}
         self._last_seen: dict[str, datetime] = {}
+        self._has_active_session: bool = False
+        self._cooldown_until: datetime | None = None
 
         super().__init__(
             hass,
@@ -109,16 +122,56 @@ class MitraStarCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         await self._store.async_save({"devices": self._known_devices})
 
     async def _async_update_data(self) -> dict[str, Any]:
+        now = datetime.now(timezone.utc)
+
+        if self._cooldown_until is not None:
+            if now < self._cooldown_until:
+                remaining = int((self._cooldown_until - now).total_seconds())
+                _LOGGER.debug(
+                    "Skipping router poll during admin yield cooldown (%ds remaining)",
+                    remaining,
+                )
+                return self.data or {
+                    "macs": [],
+                    "raw_macs": [],
+                    "hostnames": {},
+                    "ips": {},
+                }
+            self._cooldown_until = None
+            _LOGGER.info(
+                "Admin yield cooldown elapsed; resuming router polling and re-authenticating"
+            )
+
+        should_yield = (
+            self._has_active_session
+            and self.admin_cooldown.total_seconds() > 0
+        )
+
         try:
             macs, dhcp_entries = await self.client.async_get_connected_devices(
-                auto_login=True
+                auto_login=not should_yield
             )
+        except RouterSessionExpired:
+            self._has_active_session = False
+            self._cooldown_until = now + self.admin_cooldown
+            _LOGGER.info(
+                "Router session was invalidated (another admin session is likely active); "
+                "pausing polling for %d seconds and preserving last known device states",
+                int(self.admin_cooldown.total_seconds()),
+            )
+            return self.data or {
+                "macs": [],
+                "raw_macs": [],
+                "hostnames": {},
+                "ips": {},
+            }
         except RouterAuthError as err:
+            self._has_active_session = False
             raise ConfigEntryAuthFailed(str(err)) from err
         except RouterConnectionError as err:
             raise UpdateFailed(str(err)) from err
 
-        now = datetime.now(timezone.utc)
+        self._has_active_session = True
         raw_macs = set(macs)
         connected_macs = compute_connected_macs(
             raw_macs, self._last_seen, now, self.consider_home

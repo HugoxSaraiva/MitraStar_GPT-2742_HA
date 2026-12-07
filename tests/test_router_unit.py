@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timedelta, timezone
-from unittest.mock import AsyncMock, MagicMock
+import sys
+import types
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import aiohttp
 import pytest
@@ -13,6 +15,7 @@ from custom_components.mitrastar_gpt_2742.router import (
     RouterAuthError,
     RouterClient,
     RouterConnectionError,
+    RouterSessionExpired,
     compute_password_hash,
     parse_dhcp_select_index,
     parse_wifi_stations,
@@ -236,12 +239,27 @@ class TestRouterClientFetch:
         with pytest.raises(RouterConnectionError):
             await client.async_get_connected_devices(auto_login=True)
 
-    async def test_session_invalid_without_auto_login_raises_auth_error(self):
+    async def test_session_invalid_without_auto_login_raises_session_expired(
+        self,
+    ):
         client = RouterClient("192.168.15.1", "admin", "secret")
         client._session = _make_session(
             get_responses=[FakeResponse(302)],
         )
-        with pytest.raises(RouterAuthError):
+        with pytest.raises(RouterSessionExpired):
+            await client.async_get_connected_devices(auto_login=False)
+
+    async def test_session_expires_before_dhcp_without_auto_login_raises_session_expired(
+        self,
+    ):
+        client = RouterClient("192.168.15.1", "admin", "secret")
+        client._session = _make_session(
+            get_responses=[
+                FakeResponse(200, SAMPLE_STATS_HTML),
+                FakeResponse(302),
+            ],
+        )
+        with pytest.raises(RouterSessionExpired):
             await client.async_get_connected_devices(auto_login=False)
 
 
@@ -273,3 +291,182 @@ class TestConsiderHomeLogic:
         }
         # 301s later -> away
         assert _compute(set(), t0 + timedelta(seconds=301)) == set()
+
+
+def _import_coordinator_with_ha_stubs():
+    """Import coordinator.py with lightweight Home Assistant stubs."""
+
+    class _ConfigEntryAuthFailed(Exception):
+        pass
+
+    class _UpdateFailed(Exception):
+        pass
+
+    class _Store:
+        def __init__(self, hass, version, key):
+            self.data = None
+
+        async def async_load(self):
+            return self.data
+
+        async def async_save(self, data):
+            self.data = data
+
+    class _DataUpdateCoordinator:
+        def __class_getitem__(cls, _item):
+            return cls
+
+        def __init__(
+            self, hass, logger, *, name, update_interval, config_entry=None
+        ):
+            self.hass = hass
+            self.logger = logger
+            self.name = name
+            self.update_interval = update_interval
+            self.config_entry = config_entry
+            self.data = None
+
+    stubs = {
+        "homeassistant": types.ModuleType("homeassistant"),
+        "homeassistant.config_entries": types.ModuleType(
+            "homeassistant.config_entries"
+        ),
+        "homeassistant.const": types.ModuleType("homeassistant.const"),
+        "homeassistant.core": types.ModuleType("homeassistant.core"),
+        "homeassistant.exceptions": types.ModuleType(
+            "homeassistant.exceptions"
+        ),
+        "homeassistant.helpers": types.ModuleType("homeassistant.helpers"),
+        "homeassistant.helpers.storage": types.ModuleType(
+            "homeassistant.helpers.storage"
+        ),
+        "homeassistant.helpers.update_coordinator": types.ModuleType(
+            "homeassistant.helpers.update_coordinator"
+        ),
+    }
+    stubs["homeassistant.config_entries"].ConfigEntry = MagicMock
+    stubs["homeassistant.const"].CONF_HOST = "host"
+    stubs["homeassistant.const"].CONF_USERNAME = "username"
+    stubs["homeassistant.const"].CONF_PASSWORD = "password"
+    stubs["homeassistant.core"].HomeAssistant = MagicMock
+    stubs["homeassistant.exceptions"].ConfigEntryAuthFailed = (
+        _ConfigEntryAuthFailed
+    )
+    stubs["homeassistant.helpers.storage"].Store = _Store
+    stubs["homeassistant.helpers.update_coordinator"].DataUpdateCoordinator = (
+        _DataUpdateCoordinator
+    )
+    stubs["homeassistant.helpers.update_coordinator"].UpdateFailed = (
+        _UpdateFailed
+    )
+
+    saved = {k: sys.modules.get(k) for k in stubs}
+    saved_coord = sys.modules.pop(
+        "custom_components.mitrastar_gpt_2742.coordinator", None
+    )
+    sys.modules.update(stubs)
+    try:
+        import custom_components.mitrastar_gpt_2742.coordinator as coord_mod
+
+        return coord_mod, _ConfigEntryAuthFailed, _UpdateFailed
+    finally:
+        for k, v in saved.items():
+            if v is None:
+                sys.modules.pop(k, None)
+            else:
+                sys.modules[k] = v
+        if saved_coord is not None:
+            sys.modules["custom_components.mitrastar_gpt_2742.coordinator"] = (
+                saved_coord
+            )
+
+
+class TestAdminYieldCooldown:
+    async def test_yields_on_session_invalidation_and_preserves_data(self):
+        coord_mod, auth_failed_cls, _ = _import_coordinator_with_ha_stubs()
+
+        entry = MagicMock()
+        entry.entry_id = "test_entry"
+        entry.data = {
+            "host": "192.168.15.1",
+            "username": "admin",
+            "password": "secret",
+        }
+        entry.options = {
+            "scan_interval": 120,
+            "consider_home": 300,
+            "admin_cooldown": 900,
+        }
+
+        coordinator = coord_mod.MitraStarCoordinator(MagicMock(), entry)
+        t0 = datetime(2026, 12, 7, 12, 0, 0, tzinfo=timezone.utc)
+
+        # 1. Initial poll logs in (auto_login=True) and establishes active session
+        coordinator.client.async_get_connected_devices = AsyncMock(
+            return_value=(
+                ["aa:bb:cc:dd:ee:01"],
+                [("iPhone", "aa:bb:cc:dd:ee:01", "192.168.15.10")],
+            )
+        )
+        with patch.object(coord_mod, "datetime") as mock_dt:
+            mock_dt.now.return_value = t0
+            data1 = await coordinator._async_update_data()
+            coordinator.data = data1
+
+        assert data1["macs"] == ["aa:bb:cc:dd:ee:01"]
+        coordinator.client.async_get_connected_devices.assert_awaited_once_with(
+            auto_login=True
+        )
+
+        # 2. Next poll: user logged into admin panel -> RouterSessionExpired
+        # Should NOT auto-login, should enter 900s cooldown and return previous data
+        coordinator.client.async_get_connected_devices = AsyncMock(
+            side_effect=RouterSessionExpired("302")
+        )
+        with patch.object(coord_mod, "datetime") as mock_dt:
+            mock_dt.now.return_value = t0 + timedelta(seconds=120)
+            data2 = await coordinator._async_update_data()
+            coordinator.data = data2
+
+        assert data2 == data1
+        coordinator.client.async_get_connected_devices.assert_awaited_once_with(
+            auto_login=False
+        )
+
+        # 3. Poll during cooldown (e.g. 5 minutes later): skips router completely
+        coordinator.client.async_get_connected_devices = AsyncMock()
+        with patch.object(coord_mod, "datetime") as mock_dt:
+            mock_dt.now.return_value = t0 + timedelta(seconds=420)
+            data3 = await coordinator._async_update_data()
+            coordinator.data = data3
+
+        assert data3 == data1
+        coordinator.client.async_get_connected_devices.assert_not_called()
+
+        # 4. After 900s cooldown elapses (120 + 900 = 1020s): resumes with auto_login=True
+        coordinator.client.async_get_connected_devices = AsyncMock(
+            return_value=(
+                ["aa:bb:cc:dd:ee:01"],
+                [("iPhone", "aa:bb:cc:dd:ee:01", "192.168.15.10")],
+            )
+        )
+        with patch.object(coord_mod, "datetime") as mock_dt:
+            mock_dt.now.return_value = t0 + timedelta(seconds=1020)
+            data4 = await coordinator._async_update_data()
+            coordinator.data = data4
+
+        assert data4["macs"] == ["aa:bb:cc:dd:ee:01"]
+        coordinator.client.async_get_connected_devices.assert_awaited_once_with(
+            auto_login=True
+        )
+
+        # 5. If re-auth after cooldown fails with bad password -> ConfigEntryAuthFailed
+        coordinator._has_active_session = False
+        coordinator._cooldown_until = t0 + timedelta(seconds=1020)
+        coordinator.client.async_get_connected_devices = AsyncMock(
+            side_effect=RouterAuthError("bad password")
+        )
+        with patch.object(coord_mod, "datetime") as mock_dt:
+            mock_dt.now.return_value = t0 + timedelta(seconds=1021)
+            with pytest.raises(auth_failed_cls):
+                await coordinator._async_update_data()

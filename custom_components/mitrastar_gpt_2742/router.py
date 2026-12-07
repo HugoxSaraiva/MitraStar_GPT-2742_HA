@@ -38,6 +38,10 @@ class RouterAuthError(RouterError):
     """Raised when authentication with the router fails."""
 
 
+class RouterSessionExpired(RouterError):
+    """Raised when the router rejects the current session cookie."""
+
+
 def compute_password_hash(password: str, sid: str) -> str:
     encoded = quote(password, safe="")
     passwd_val = re.sub(
@@ -203,7 +207,7 @@ class RouterClient:
         stats_html = await self._read_path(self.STATISTICS_PATH)
         if stats_html is None:
             if not auto_login:
-                raise RouterAuthError("Router session is not valid")
+                raise RouterSessionExpired("Router session is not valid")
             if not await self.async_login():
                 raise RouterAuthError("Failed to log in to router")
             stats_html = await self._read_path(self.STATISTICS_PATH)
@@ -213,18 +217,21 @@ class RouterClient:
                 )
 
         dhcp_html = await self._read_path(self.DHCP_SELECT_INDEX_PATH)
-        if dhcp_html is None and auto_login:
+        if dhcp_html is None:
+            if not auto_login:
+                raise RouterSessionExpired(
+                    "Router session expired before DHCP fetch"
+                )
             _LOGGER.debug(
                 "Session expired before DHCP fetch; re-authenticating"
             )
             if not await self.async_login():
                 raise RouterAuthError("Failed to log in to router")
             dhcp_html = await self._read_path(self.DHCP_SELECT_INDEX_PATH)
-
-        if dhcp_html is None:
-            raise RouterConnectionError(
-                "Failed to fetch DHCP client list from router"
-            )
+            if dhcp_html is None:
+                raise RouterConnectionError(
+                    "Failed to fetch DHCP client list from router"
+                )
 
         macs: set[str] = set()
         hostnames: list[tuple[str, str, str]] = []

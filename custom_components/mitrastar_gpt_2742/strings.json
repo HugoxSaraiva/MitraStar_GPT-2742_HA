@@ -46,11 +46,13 @@
         "description": "Configure polling and presence detection behavior.",
         "data": {
           "scan_interval": "Scan interval (seconds)",
-          "consider_home": "Consider home grace period (seconds)"
+          "consider_home": "Consider home grace period (seconds)",
+          "admin_cooldown": "Admin yield cooldown (seconds)"
         },
         "data_description": {
           "scan_interval": "How often to poll the router for connected devices (30–3600 seconds).",
-          "consider_home": "Seconds to keep a device marked as home after it is last seen (0–3600 seconds)."
+          "consider_home": "Seconds to keep a device marked as home after it is last seen (0–3600 seconds).",
+          "admin_cooldown": "Seconds to pause polling if the router session is invalidated by another admin login (0–3600 seconds; 0 disables)."
         }
       }
     }

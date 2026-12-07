@@ -41,7 +41,8 @@ flowchart TD
 - Two-step session authentication (SID challenge + MD5 hash)
 - Tracks connected devices from DHCP client list and WiFi station lists (2.4 GHz & 5 GHz)
 - Exposes device hostnames and IP addresses, persisting known hostnames across restarts
-- Configurable `scan_interval` (default: 120s) and `consider_home` grace period (default: 300s) via the Home Assistant UI
+- Configurable `scan_interval` (default: 120s), `consider_home` grace period (default: 300s), and `admin_cooldown` yield window (default: 900s / 15 min) via the Home Assistant UI
+- Automatic yield-to-admin cooldown: if the router session is invalidated while you're using the admin panel, polling pauses and preserves last known device states instead of kicking you out
 - Modern config flow with reconfigure, re-authentication, and encrypted credential storage
 
 ## Installation
